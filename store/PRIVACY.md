@@ -9,7 +9,7 @@
 - **엔트리 서버로 올리는 것:** 사용자가 변환·저장 같은 동작을 실행하면, 만든 모양 그림을 엔트리 자기 서버(`playentry.org`)로 올립니다. 엔트리의 모양 저장과 같은 요청입니다. 이 그림은 엔트리의 [이용약관](https://playentry.org/terms/entry)과 [개인정보 처리방침](https://playentry.org/terms/privacy)에 따라 다뤄집니다.
 - **제3자에게 넘기지 않습니다.** 엔트리 외의 다른 곳으로 보내는 데이터는 없습니다.
 
-문의: https://github.com/kim1tlqkf/entryroot-animator/issues
+문의: https://github.com/wis330302/entryroot-animator/issues
 
 ---
 

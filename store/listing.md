@@ -110,7 +110,7 @@
 · 엔트리(네이버 커넥트재단)와 관계없는 개인이 만든 비공식 도구입니다. 엔트리가 바뀌면 일부 기능이 동작하지 않을 수 있습니다.
 · 개발자에게 보내는 데이터는 없습니다. 만든 그림은 엔트리 저장과 같은 방식으로 엔트리 서버에만 올라갑니다.
 · 스크린샷의 엔트리 화면과 엔트리봇 © NAVER Connect Foundation
-· 소스 코드·문의: https://github.com/kim1tlqkf/entryroot-animator
+· 소스 코드·문의: https://github.com/wis330302/entryroot-animator
 ```
 
 **카테고리** (제안): 아트 및 디자인(Art & Design). 교육(Education)도 가능합니다.
