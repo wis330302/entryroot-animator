@@ -15,6 +15,7 @@
     { key: 'auto', name: '모양 자동저장', note: '끄면 고친 그림을 브라우저에 남기지 않고 되살리기도 묻지 않습니다.' },
     // 끄면 저장 범위를 엔트리처럼 그림에 맞춘다(십자 대칭·여백·공통 크기 없음). 십자 기준 기록에 기대는 모양(뼈대·레이어·픽셀 아트)은 그대로다.
     { key: 'pivot', name: '중심점(십자) 기준으로 저장', note: '켜 두면 회색 십자가 그림 가운데가 되도록 저장합니다(그림이 십자에서 치우치면 그만큼 빈 칸이 생기고, 오브젝트의 모양들이 같은 크기가 됩니다). 끄면 엔트리처럼 그림 크기에 딱 맞게 저장하고 십자·[가운데로]·[그림 전체 이동]·[중심 맞추기]·[모양 맞추기]를 숨깁니다 — 이미 저장한 모양을 끈 채 다시 저장하면 그 오브젝트가 무대에서 조금 옮겨질 수 있습니다. 뼈대·레이어·픽셀 아트 모양은 끈 채로도 십자 기준으로 저장합니다.' },
+    { key: 'pixgrid', name: '크게 확대하면 화소 칸 선', note: '비트맵에서 화소 한 칸이 화면 6픽셀보다 크게 보이면 칸마다 옅은 선을 보입니다(저장되는 그림에는 들어가지 않습니다). 끄면 선 없이 보입니다.' },
     { key: 'snap', name: '끌 때 중심점에 붙기', note: '끄면 그림을 끌어도 십자에 붙지 않습니다. 켜 둔 채 잠깐 안 붙게 하려면 Alt를 누른 채 끄세요.' },
     // 엔트리는 저장할 때 그림이 있는 범위로 자른다 — 점이 없으면 확장 없이 고쳐 저장하는 순간 그 범위로 줄어 중심이 옮겨진다. 처음엔 꺼져 있다(off).
     { key: 'dots', off: true, name: '저장 파일에 기준점 남기기', note: '켜면 저장한 그림 네 귀퉁이에 거의 투명한 점(불투명도 1%)을 남겨, 확장 없이 고쳐 저장해도 중심이 그대로입니다. 끄면 점 없이 저장하고, 확장 없이 고쳐 저장하면 중심이 그림 가운데로 바뀝니다.' },
@@ -79,17 +80,79 @@
     });
   }
 
+  // 새 방식(십자 기준) 모양이 있는 오브젝트에 예전 판(entryVectorPivot)이 밀어 둔 중심이 남아 있는지. 그때만 가운데로 되돌린다 — 사용자가 무대에서
+  // 중심점을 끌어 옮긴 값까지 되돌리면 끄는 동안 그림이 중심점을 따라오고 옮긴 중심이 지워진다.
+  function hasLegacyOffset(object, entity = object?.entity) {
+    if (!object?.pictures || !entity) return false;
+    const dx = entity.getRegX() - entity.getWidth() / 2, dy = entity.getRegY() - entity.getHeight() / 2;
+    if (Math.abs(dx) <= .001 && Math.abs(dy) <= .001) return false;
+    const same = pivot => validPivot(pivot) && Math.abs(pivot.dx - dx) <= .01 && Math.abs(pivot.dy - dy) <= .01;
+    return object.pictures.some(picture => same(picture.dimension?.entryVectorPivot)) || [...pivotRecords.get(object)?.values() || []].some(same);
+  }
+  function centerEntity(entity) {
+    entity.setRegX(entity.getWidth() / 2);
+    entity.setRegY(entity.getHeight() / 2);
+  }
+
+  // 예전 방식(모양마다 중심을 적어 둔) 오브젝트: 사용자가 무대에서 중심점을 옮기면 지금 중심이 그 모양에 적힌 값과 달라진다. 엔트리가 모양을 다시
+  // 걸 때(실행 중 모양 바꾸기, 정지 때 되살리기) 적힌 값으로 덮으면 자리는 그대로인데 중심만 돌아가 그림이 옮긴 만큼 밀린다. 옮긴 만큼을 모든
+  // 모양의 기록에 더해 둔다. 작품이 멈춰 있고 무대의 모양이 고른 모양일 때만 잰다 — 실행 중이나 정지 때 되살리는 도중에는 중심과 걸린 모양이
+  // 서로 다른 모양의 것일 수 있어, 그 차이를 옮긴 것으로 보면 기록이 실행할 때마다 밀린다.
+  // 기능 설정에서 십자 기준 저장을 꺼 둔 동안 모양이 바뀐 오브젝트는 적힌 중심이 안 걸려 중심이 앞 모양의 것으로 남는다(staleCenters). 다시 켠
+  // 뒤 그 차이를 옮긴 것으로 적지 않게, 그런 오브젝트는 멈춰 있을 때 적힌 값으로 중심을 되돌리기만 한다. 꺼 둔 동안 모양은 그대로 두고
+  // 중심점만 옮긴 오브젝트는 여기 들지 않아, 켠 뒤 옮긴 것으로 적힌다.
+  const staleCenters = new WeakSet();
+  function settleStaleCenters() {
+    if (!featureOn('pivot') || window.Entry?.engine?.state !== 'stop') return;
+    let settled = false;
+    for (const object of window.Entry?.container?.getAllObjects?.() || []) {
+      if (!staleCenters.has(object)) continue;
+      staleCenters.delete(object);
+      const entity = object.entity, pivot = entity?.picture?.dimension?.entryVectorPivot;
+      if (!object.pictures || hasNativeCanvas(object) || !validPivot(pivot)) continue;
+      entity.setRegX(entity.getWidth() / 2 + pivot.dx);
+      entity.setRegY(entity.getHeight() / 2 + pivot.dy);
+      settled = true;
+    }
+    if (settled) window.Entry.stage.updateObject();
+  }
+  function adoptMovedPivot(entity) {
+    const object = entity?.parent, pivot = entity?.picture?.dimension?.entryVectorPivot;
+    if (window.Entry?.engine?.state !== 'stop' || !featureOn('pivot') || staleCenters.has(object)) return;
+    if (!object?.pictures || object.entity !== entity || hasNativeCanvas(object) || entity.picture !== object.selectedPicture || !validPivot(pivot)) return;
+    const dx = entity.getRegX() - entity.getWidth() / 2 - pivot.dx, dy = entity.getRegY() - entity.getHeight() / 2 - pivot.dy;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || (Math.abs(dx) <= .01 && Math.abs(dy) <= .01)) return;
+    for (const picture of object.pictures) {
+      const old = picture.dimension?.entryVectorPivot;
+      if (!validPivot(old)) continue;
+      picture.dimension.entryVectorPivot = { dx: old.dx + dx, dy: old.dy + dy };
+      rememberPivot(object, picture, picture.dimension.entryVectorPivot);
+    }
+  }
+
+  // 중심점을 옮기고 0.5초 점검이 돌기 전에 바로 실행해도 놓치지 않게, 실행 직전에 한 번 더 잰다.
+  function ensureRunPivotHook() {
+    const engine = window.Entry?.engine;
+    if (!engine || engine.__evrRunPivot || typeof engine.toggleRun !== 'function') return;
+    const original = engine.toggleRun;
+    engine.__evrRunPivot = true;
+    engine.toggleRun = function (...args) {
+      try { for (const object of window.Entry?.container?.getAllObjects?.() || []) adoptMovedPivot(object.entity); } catch (error) { console.warn('[entry-vector-rig] 옮긴 중심 적기', error); }
+      return original.apply(this, args);
+    };
+  }
+
   function ensurePivotHook(entity) {
     const proto = Object.getPrototypeOf(entity);
     if (proto.__entryVectorPivotHook || typeof proto.setImage !== 'function') return;
     const original = proto.setImage;
     Object.defineProperty(proto, '__entryVectorPivotHook', { value: true });
     proto.setImage = function (picture, ...rest) {
+      if (!featureOn('pivot') && this.parent?.entity === this && picture !== this.picture) staleCenters.add(this.parent);
       const result = original.call(this, picture, ...rest);
       const pivot = picture?.dimension?.entryVectorPivot;
       if (hasNativeCanvas(this.parent) || picture?.dimension?.entryVectorNativeCanvas) {
-        this.setRegX(this.getWidth() / 2);
-        this.setRegY(this.getHeight() / 2);
+        if (hasLegacyOffset(this.parent, this)) centerEntity(this);
       } else if (validPivot(pivot) && featureOn('pivot')) {
         this.setRegX(this.getWidth() / 2 + pivot.dx);
         this.setRegY(this.getHeight() / 2 + pivot.dy);
@@ -742,6 +805,7 @@
       object.pictures.find(item => item.id === record.pictureId &&
         pictureKey(item) !== record.before.get(item.id));
     if (!picture?.dimension) return false;
+    const legacyOffset = hasLegacyOffset(object); // 아래에서 예전 중심 기록을 지우기 전에 본다
     picture.dimension.width = record.size.width;
     picture.dimension.height = record.size.height;
     if (record.mode === 'new') placeDuplicate(object, picture);
@@ -784,8 +848,7 @@
       pivotRecords.get(object)?.delete(picture.id);
       if (object.entity?.picture?.id === picture.id) {
         object.entity.setImage(picture);
-        object.entity.setRegX(object.entity.getWidth() / 2);
-        object.entity.setRegY(object.entity.getHeight() / 2);
+        if (legacyOffset) centerEntity(object.entity);
         window.Entry.stage.updateObject();
       }
       return true;
@@ -806,8 +869,7 @@
     pivotRecords.get(object)?.delete(picture.id);
     if (object.entity?.picture?.id === picture.id) {
       object.entity.setImage(picture);
-      object.entity.setRegX(object.entity.getWidth() / 2);
-      object.entity.setRegY(object.entity.getHeight() / 2);
+      if (legacyOffset) centerEntity(object.entity);
       window.Entry.stage.updateObject();
     }
     return true;
@@ -1125,6 +1187,7 @@
     // 그 사이 사용자가 그 모양을 다시 저장했거나 지웠거나 더 새 맞추기가 시작됐으면 덮어쓰지 않는다.
     const current = object.pictures.find(item => item.id === picture.id);
     if (!current || pictureFile(current) !== pictureFile(picture) || !isCurrent()) return;
+    const legacyOffset = hasLegacyOffset(object);
     const dimension = { ...current.dimension, width: payload.size.width,
       height: payload.size.height, entryVectorNativeCanvas: true, ...patch };
     delete dimension.entryVectorPivot;
@@ -1144,8 +1207,7 @@
     if (object.selectedPicture?.id === fresh.id) object.selectedPicture = fresh;
     if (object.entity?.picture?.id === fresh.id) {
       object.entity.setImage(fresh);
-      object.entity.setRegX(object.entity.getWidth() / 2);
-      object.entity.setRegY(object.entity.getHeight() / 2);
+      if (legacyOffset) centerEntity(object.entity);
       window.Entry.stage.updateObject();
     }
     const painter = window.Entry.playground.painter;
@@ -2678,7 +2740,7 @@
   function setPicturesBatch(objectId, pictures) {
     const E = window.Entry, object = E.container.getObject(objectId);
     if (!object) return passOf(null);
-    const previous = [];
+    const previous = [], legacyOffset = hasLegacyOffset(object);
     for (const picture of pictures) {
       const current = object.pictures.find(item => item.id === picture.id);
       if (!current) continue;
@@ -2693,8 +2755,7 @@
     const shown = object.entity?.picture && now(object.entity.picture.id);
     if (shown && changed.has(shown.id)) {
       object.entity.setImage(shown);
-      object.entity.setRegX(object.entity.getWidth() / 2);
-      object.entity.setRegY(object.entity.getHeight() / 2);
+      if (legacyOffset) centerEntity(object.entity);
     }
     E.stage.updateObject();
     // 편집기에 열린 모양이면 바뀐 그림으로 다시 연다(고치는 중이면 그대로 둔다).
@@ -5607,19 +5668,28 @@
     drawPivotUI();
     if (session) draw(session);
   }
+  // 화소 칸 선이 보이기 시작하는 크기(화면 픽셀). 포토샵 화소 격자는 500%를 넘으면 보인다
+  const PIXEL_GRID_MIN = 6;
   function drawGrid(p, marker, canvasRect, areaBox) {
-    let grid = p.overlay.parentElement.querySelector('.evr-grid');
-    const step = gridSnap.on ? Math.abs(screen(p, { x: p.point.x + gridSnap.size, y: p.point.y }).x - marker.x) : 0;
+    const unit = Math.abs(screen(p, { x: p.point.x + 1, y: p.point.y }).x - marker.x);
     // 칸이 너무 작으면 그림을 가려 그리지 않는다(붙기는 그대로)
-    if (step < 4) { grid?.remove(); return; }
+    gridLines(p, 'evr-grid', gridSnap.on && unit * gridSnap.size >= 4 ? unit * gridSnap.size : 0, marker, canvasRect, areaBox);
+    // 화소 경계는 정수 좌표다(십자는 옮겨져 소수일 수 있어 원점에서 잰다)
+    const pixels = featureOn('pixgrid') && p.ep.mode === 'BITMAP' && !session && unit >= PIXEL_GRID_MIN;
+    gridLines(p, 'evr-pixgrid', pixels ? unit : 0, pixels ? screen(p, { x: 0, y: 0 }) : marker, canvasRect, areaBox);
+  }
+  function gridLines(p, name, step, origin, canvasRect, areaBox) {
+    let grid = p.overlay.parentElement.querySelector(`.${name}`);
+    if (!step) { grid?.remove(); return; }
     if (!grid) {
       grid = document.createElement('div');
-      grid.className = 'evr-grid';
+      grid.className = name;
       p.overlay.parentElement.append(grid);
     }
+    const mod = value => ((value % step) + step) % step;
     Object.assign(grid.style, { left: `${canvasRect.left - areaBox.left}px`, top: `${canvasRect.top - areaBox.top}px`,
       width: `${canvasRect.width}px`, height: `${canvasRect.height}px`, backgroundSize: `${step}px ${step}px`,
-      backgroundPosition: `${marker.x % step}px ${marker.y % step}px` });
+      backgroundPosition: `${mod(origin.x)}px ${mod(origin.y)}px` });
   }
   function drawPivotUI() {
     const p = pivotUI;
@@ -5718,6 +5788,7 @@
     // 정하고, 기준점은 켜 두면 저장 파일에만 다시 찍는다. 엔트리는 연 모양을 전부 골라 두므로 선택에서도 뺀다.
     const box = canvasBox(c);
     if (box) {
+      const legacyOffset = hasLegacyOffset(c.object);
       markNative(c);
       const store = paintStore(), picked = store?.getState?.()?.paint?.selectedItems;
       box.remove();
@@ -5728,9 +5799,10 @@
         c.picture.dimension.entryVectorNativeCanvas = true;
         delete c.picture.dimension.entryVectorPivot;
         pivotRecords.get(c.object)?.delete(c.picture.id);
-        c.object.entity.setRegX(c.object.entity.getWidth() / 2);
-        c.object.entity.setRegY(c.object.entity.getHeight() / 2);
-        c.E.stage.updateObject();
+        if (legacyOffset) {
+          centerEntity(c.object.entity);
+          c.E.stage.updateObject();
+        }
       }
     }
     const art = artItems(c)[0];
@@ -5937,6 +6009,12 @@
     const size = gridSnap.size, cross = pivotUI.point;
     const snapped = new point.constructor(Math.round((point.x - cross.x) / size) * size + cross.x, Math.round((point.y - cross.y) / size) * size + cross.y);
     return Object.create(event, { point: { value: snapped } });
+  }
+  // 선·펜: Shift를 누르면 앞 점에서 15° 단위 방향으로(그라데이션 끌기와 같은 규칙). 격자보다 뒤에 적용한다 — 누른 Shift가 더 분명한 뜻이다
+  const shiftHeld = event => !!(event?.event?.shiftKey || event?.modifiers?.shift);
+  function angleEvent(event, anchor) {
+    if (!anchor || !event?.point || !shiftHeld(event)) return event;
+    return Object.create(event, { point: { value: gradientEnd(anchor, event.point, true) } });
   }
   function setGridSnap(on) {
     gridSnap.on = on;
@@ -8240,13 +8318,27 @@
       PI.subtract = function (...args) { const result = subtract.apply(this, args); if (result && !results.has(result)) results.set(result, []); return result; };
       IP.insertAbove = function (item, ...rest) { results.get(item)?.push(this); return insertAbove.call(this, item, ...rest); };
       PP.splitAt = function (...args) { const piece = splitAt.apply(this, args); if (piece) splitRoot.set(piece, splitRoot.get(this) || this); return piece; };
+      const layer = paintLayer(ep)?.layer, putBack = layer ? takeHidden(P, layer) : () => {};
       try { return original.call(this, shape); }
       finally {
         PI.subtract = subtract; IP.insertAbove = insertAbove; PP.splitAt = splitAt;
         try { tidyErased(P, results, splitRoot); } catch (error) { console.warn('[entry-vector-rig] 지우개 조각 정리', error); }
-        try { eraseRasters(P, paintLayer(ep)?.layer, shape); } catch (error) { console.warn('[entry-vector-rig] 지우개 이미지 지우기', error); }
+        try { eraseRasters(P, layer, shape); } catch (error) { console.warn('[entry-vector-rig] 지우개 이미지 지우기', error); }
+        putBack();
       }
     };
+  }
+  // 엔트리 지우개는 숨긴 항목도 지운다(엔트리에는 숨기기가 없고 레이어 창이 숨김). 지우는 동안 숨긴 항목 자리에 빈 묶음을 두었다가 되돌린다.
+  function takeHidden(P, layer) {
+    const taken = [], walk = item => {
+      if (!item.visible && !item.clipMask) {
+        const holder = new P.Group({ insert: false });
+        item.replaceWith(holder);
+        taken.push([item, holder]);
+      } else if (item.className === 'Group') [...item.children].forEach(walk);
+    };
+    [...layer.children].forEach(walk);
+    return () => { for (const [item, holder] of taken) holder.replaceWith(item); };
   }
   // 엔트리 벡터 지우개는 도형(경로)만 빼고 그림(이미지) 항목은 그대로 둔다. 끄는 동안 미리보기는 그림 층 전체를 뚫어 보여, 이미지도
   // 지워지는 것처럼 보이다가 놓으면 되살아났다(엔트리 원래 지우개도 흰 미리보기로 덮었다가 놓으면 다시 나타남). 지운 모양을
@@ -8466,10 +8558,20 @@
     Object.assign(pen, { path, marks, group, fileId: window.Entry.playground.painter.file?.id });
     return true;
   }
+  // 첫 점에 닿으면 닫는 뜻이 먼저다 — Shift 각도 맞춤은 그 밖에서만
+  function penTouchesFirst(ep, point) {
+    const path = pen.path;
+    return !!path && path.segments.length > 1 && point.getDistance(path.firstSegment.point) <= PEN_TOUCH / ep.project.view.zoom;
+  }
+  function penPoint(ep, event) {
+    const path = pen.path;
+    if (!path || penTouchesFirst(ep, event.point)) return event.point.clone();
+    return angleEvent(event, path.lastSegment?.point).point.clone();
+  }
   function penDown(ep, event) {
-    const point = event.point.clone(), path = pen.path;
+    const point = penPoint(ep, event), path = pen.path;
     if (path && event.event?.detail >= 2) { penFinish(ep); return; } // 더블클릭의 첫 누르기가 이미 점을 넣었다
-    if (path && path.segments.length > 1 && point.getDistance(path.firstSegment.point) <= PEN_TOUCH / ep.project.view.zoom) {
+    if (penTouchesFirst(ep, point)) {
       path.closed = true;
       Object.assign(pen, { closing: true, seg: path.firstSegment, down: point });
     } else {
@@ -8498,7 +8600,7 @@
   }
   function penMove(ep, event) {
     if (!pen.path) return;
-    pen.mouse = event.point.clone();
+    pen.mouse = penPoint(ep, event);
     penDraw(ep);
   }
   function penUndoPoint(ep) {
@@ -8527,13 +8629,23 @@
     syncPenTool();
   }
   let penInputHooked = false;
+  function ensureBitmapLineAngle(ep) {
+    const tool = bitmapTool(ep, 'LINE');
+    if (!tool || tool.__evrAngle) return;
+    tool.__evrAngle = true;
+    const drag = tool.onMouseDrag;
+    tool.onMouseDrag = function (event) { return drag?.call(this, angleEvent(event, this.tempPath?.firstSegment?.point)); };
+  }
   function ensurePenHook(ep) {
+    ensureBitmapLineAngle(ep);
     const tool = vectorTool(ep, 'LINE');
     if (!tool || tool.__evrPen) return;
     tool.__evrPen = true;
     for (const [name, work] of [['onMouseMove', penMove], ['onMouseDown', penDown], ['onMouseDrag', penDrag], ['onMouseUp', penUp]]) {
       const entry = tool[name];
-      tool[name] = function (event) { return pen.on ? work(ep, gridEvent(event)) : entry?.call(this, gridEvent(event)); };
+      // 엔트리 선: 끄는 점의 앞 점(누르는 순간엔 아직 없다)
+      const lineAnchor = self => name === 'onMouseDown' || !self.path ? null : self.path.segments[self.path.segments.length - 2]?.point;
+      tool[name] = function (event) { return pen.on ? work(ep, gridEvent(event)) : entry?.call(this, angleEvent(gridEvent(event), lineAnchor(this))); };
     }
     // 도구나 단추가 새로 만들어져도 입력 수신자는 하나 — 둘이면 Backspace 한 번에 점이 둘 지워진다
     if (penInputHooked) return;
@@ -8574,7 +8686,7 @@
       mine.className = toolLook.off;
       mine.dataset.evrTool = 'pen';
       mine.setAttribute('role', 'button');
-      mine.title = '확장: 누르면 점, 끌면 곡선(Alt = 뾰족한 점) · 첫 점을 누르면 닫기 · Enter·더블클릭 끝 · Esc 취소 · 오른쪽 클릭·Backspace 마지막 점 지우기 · 굵기·색은 아래 옵션';
+      mine.title = '확장: 누르면 점, 끌면 곡선(Alt = 뾰족한 점) · Shift = 15° 단위 방향 · 첫 점을 누르면 닫기 · Enter·더블클릭 끝 · Esc 취소 · 오른쪽 클릭·Backspace 마지막 점 지우기 · 굵기·색은 아래 옵션';
       const img = Object.assign(document.createElement('img'), { alt: '펜', draggable: false });
       mine.append(img, document.createElement('br'), document.createTextNode('펜'));
       mine.addEventListener('click', () => {
@@ -8959,6 +9071,13 @@
   // alphaLock: 지금 쓰는 값(레이어가 있으면 지금 레이어 값), tabLock: 레이어 없는 모양에서 고른 이 탭 동안의 값. 예전엔 하나뿐이라 레이어 모양에서
   // 켠 잠금이 레이어 없는 다음 모양에 그대로 남아 붓이 칠해진 곳에만 그려졌다.
   const pixelPen = { square: false, alphaLock: false, tabLock: false };
+  // 사각 펜은 픽셀 아트를 그리는 동안 늘 켜 두는 설정이라 브라우저에 기억한다(투명 잠금은 레이어·탭 속성이라 기억하지 않음)
+  const SQUARE_PEN_KEY = 'evrSquarePen';
+  try { pixelPen.square = localStorage.getItem(SQUARE_PEN_KEY) === '1'; } catch { /* 저장소가 막힌 브라우저 */ }
+  function setSquarePen(on) {
+    pixelPen.square = on;
+    try { localStorage.setItem(SQUARE_PEN_KEY, on ? '1' : '0'); } catch { /* 이 페이지 동안만 기억 */ }
+  }
   const PEN_TOOLS = { BRUSH: '비트맵 붓', ERASER: '비트맵 지우개', LINE: '비트맵 선' };
   let paintStoreCache = null;
   function paintStore() {
@@ -9112,9 +9231,9 @@
     box.className = 'evr-brush-opts evr-pen-opts';
     const title = document.createElement('span');
     title.className = 'evr-brush-title';
-    const square = button('사각 펜', () => { pixelPen.square = !pixelPen.square; syncPixelPenOptions(box); },
+    const square = button('사각 펜', () => { setSquarePen(!pixelPen.square); syncPixelPenOptions(box); },
       { class: 'evr-brush-toggle evr-pen-square',
-        title: '확장: 펜 끝을 굵기만 한 사각형으로, 화소 칸에 맞춰 찍음(픽셀 아트용). 끄면 엔트리 원래 둥근 붓·지우개' });
+        title: '확장: 펜 끝을 굵기만 한 사각형으로, 화소 칸에 맞춰 찍음(픽셀 아트용). 끄면 엔트리 원래 둥근 붓·지우개. 켬·끔은 이 브라우저에 기억' });
     const lock = button('투명 잠금', () => { toggleAlphaLock(); syncPixelPenOptions(box); },
       { class: 'evr-brush-toggle evr-pen-lock',
         title: '확장: 이미 칠해진 곳에만 그림(투명한 곳은 그대로 — 선 밖으로 안 삐져나감). 붓·선·영역 채우기에 함께 적용' });
@@ -9610,9 +9729,10 @@
     if (!meta) return;
     const at = meta.layers.findIndex(layer => layer.id === meta.active);
     if (at < 1) return;
-    storeActive(ep, meta);
     const top = meta.layers[at], below = meta.layers[at - 1];
-    const a = layerContent(ep, meta, below), b = top.visible ? layerContent(ep, meta, top) : null;
+    if (!top.visible || !below.visible) return; // 숨긴 그림이 버려지거나 보이던 그림이 숨지 않게(단추도 꺼 둠)
+    storeActive(ep, meta);
+    const a = layerContent(ep, meta, below), b = layerContent(ep, meta, top);
     if (b) setLayerContent(below, mergedContent(below, top, a, b));
     meta.layers.splice(at, 1);
     meta.active = below.id;
@@ -9912,23 +10032,19 @@
     if (commit) saveVectorLayers(ep);
     else renderLayerPanel(ep, null);
   }
-  // 아래 줄과 위 줄을 묶음 하나로. 숨긴 위 레이어는 비트맵 합치기처럼 버린다. 기준에 잘려 있던 위 레이어는 합친 묶음 안에서도 아래에만 잘린다.
+  // 아래 줄과 위 줄(둘 다 보이는 줄)을 묶음 하나로. 기준에 잘려 있던 위 레이어는 합친 묶음 안에서도 아래에만 잘린다.
   function mergeVectorRows(ep, below, top, name) {
     const group = new ep.paper.Group({ insert: false });
     setItemName(group, name);
-    group.visible = below.item.visible;
-    below.item.visible = true;
     below.item.remove();
     top.item.remove();
     setClipBlend(below.item, false);
     group.addChild(below.item);
-    if (top.item.visible) {
-      const inside = top.clip && !below.clip;
-      group.addChild(top.item);
-      setClipBlend(top.item, inside);
-      // 합친 묶음은 한 레이어라 그 안의 자르기는 묶음 안 합성으로(따로 합성하는 묶음 + source-atop)
-      if (inside) { group.data.evrIsolate = true; group.opacity = CLIP_ISOLATE; top.item.blendMode = 'source-atop'; }
-    }
+    const inside = top.clip && !below.clip;
+    group.addChild(top.item);
+    setClipBlend(top.item, inside);
+    // 합친 묶음은 한 레이어라 그 안의 자르기는 묶음 안 합성으로(따로 합성하는 묶음 + source-atop)
+    if (inside) { group.data.evrIsolate = true; group.opacity = CLIP_ISOLATE; top.item.blendMode = 'source-atop'; }
     return { item: group, clip: below.clip };
   }
   // 창 단추: 복제·앞으로·뒤로·삭제·클리핑·아래로 합치기(비트맵 레이어와 같은 규칙)
@@ -9968,7 +10084,7 @@
         list.splice(0, list.length, ...list.filter(entry => entry === top || !gone.has(entry)).map(entry => entry === top ? merged : entry));
         target = merged.item;
       } else {
-        if (at === 0) return;
+        if (at === 0 || !list[at].item.visible || !list[at - 1].item.visible) return;
         const merged = mergeVectorRows(ep, list[at - 1], list[at], rows[at - 1].name);
         list.splice(at - 1, 2, merged);
         target = merged.item;
@@ -11900,17 +12016,26 @@
     add.disabled = !view.canAdd;
     add.title = view.canAdd ? '새 레이어(지금 레이어 위)' : '벡터는 새로 그린 도형 하나가 레이어 하나입니다';
     const rows = view.rows, at = active ? rows.indexOf(active) : -1, many = rows.length > 1;
-    panel.querySelector('.evr-layers-dup').disabled = !active;
-    panel.querySelector('.evr-layers-up').disabled = !active || !many || at === rows.length - 1;
-    panel.querySelector('.evr-layers-down').disabled = !active || !many || at === 0;
+    // 흐려진 단추는 왜 못 누르는지 말한다(첫 번째로 걸리는 이유 하나)
+    const why = (node, reasons, normal) => {
+      const reason = reasons.find(([off]) => off)?.[1] || '';
+      node.disabled = !!reason;
+      if (node.title !== (reason || normal)) node.title = reason || normal;
+    };
+    const noPick = [!active, '레이어를 먼저 고르세요'], single = [!many, '레이어가 하나뿐입니다'];
+    why(panel.querySelector('.evr-layers-dup'), [noPick], '지금 레이어 복제');
+    why(panel.querySelector('.evr-layers-up'), [noPick, single, [at === rows.length - 1, '이미 맨 위 레이어입니다']], '앞으로(위로)');
+    why(panel.querySelector('.evr-layers-down'), [noPick, single, [at === 0, '이미 맨 아래 레이어입니다']], '뒤로(아래로)');
     const merge = panel.querySelector('.evr-layers-merge'), del = panel.querySelector('.evr-layers-del');
     const pickedRows = rows.filter(row => view.selected.has(row.id)), pickedShown = pickedRows.filter(row => row.visible).length;
     const pickedAll = many && pickedRows.length === rows.length;
-    merge.disabled = pickedMany ? pickedShown < 2 : !active || !many || at === 0;
-    merge.title = pickedMany ? `고른 레이어 ${pickedShown}개를 하나로 합치기(숨긴 줄은 그대로)` : '아래 레이어와 합치기 — Shift·Ctrl로 줄을 여러 개 고르면 고른 줄을 모두 합칩니다';
+    const mergeHidden = !pickedMany && (hiddenActive || (at > 0 && rows[at - 1].visible === false));
+    merge.disabled = pickedMany ? pickedShown < 2 : !active || !many || at === 0 || mergeHidden;
+    merge.title = mergeHidden ? '숨긴 레이어는 합칠 수 없습니다 — 이 레이어와 아래 레이어를 모두 보이게 한 뒤 합치세요' : pickedMany ? `고른 레이어 ${pickedShown}개를 하나로 합치기(숨긴 줄은 그대로)` : '아래 레이어와 합치기 — Shift·Ctrl로 줄을 여러 개 고르면 고른 줄을 모두 합칩니다';
     del.disabled = !active || !many || pickedAll;
     del.title = pickedAll ? '레이어는 하나 이상 남아야 합니다' : pickedMany ? `고른 레이어 ${pickedRows.length}개 삭제` : '지금 레이어 삭제';
-    clip.disabled = !active || at === 0;
+    why(clip, [noPick, [at === 0, '맨 아래 레이어에는 걸 수 없습니다 — 클리핑은 바로 아래 레이어의 모양을 따릅니다']],
+      '클리핑 마스크: 바로 아래 레이어의 칠해진 모양 안에서만 보이게(지워지지 않음)');
   }
   // ---- 필터(1.3) ----
   // 비트맵 지금 레이어(그림 층 내용)에 건다. 벡터 도형은 흐림 같은 필터가 저장 SVG에 남지 않아 비트맵만. 계산은 표준 그대로: 색·흐림·그림자 =
@@ -13603,6 +13728,32 @@
     }
     return out;
   }
+  // 틈 막기(닫힘)는 틈뿐 아니라 뾰족한 구석도 막는다. 막힌 빈 칸을 거리 변환의 분수령(Meyer 1994 — 선에서 먼 칸부터 이웃 물웅덩이에 붙임)으로
+  // 나눠 누른 영역 쪽 칸을 core에 더한다: 구석은 선까지 채워지고, 틈에서는 가장 좁은 목에서 바깥쪽 웅덩이와 만나 멈춘다.
+  // 깊이(봉우리 − 목)가 depth보다 얕은 웅덩이는 화소 계단·손떨림으로 보고 이웃에 합친다.
+  function reclaimCorners(core, barrier, closed, w, h, depth) {
+    const dist = distanceSq(barrier, w, h), label = new Int32Array(w * h), cells = [];
+    const root = [0, 1, 2], peak = [0, Infinity, Infinity]; // 1 = 누른 영역, 2 = 막히지 않은 다른 빈 곳
+    const find = id => { while (root[id] !== id) id = root[id] = root[root[id]]; return id; };
+    for (let i = 0; i < label.length; i++) if (!barrier[i]) { if (closed[i]) cells.push(i); else label[i] = core[i] ? 1 : 2; }
+    cells.sort((a, b) => dist[b] - dist[a]);
+    for (const i of cells) {
+      const x = i % w, d = Math.sqrt(dist[i]);
+      let own = 0;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
+        if (j < 0 || j >= label.length || !label[j]) continue;
+        const other = find(label[j]);
+        if (!own) { own = other; continue; }
+        if (own === other) continue;
+        const [low, high] = peak[own] < peak[other] ? [own, other] : [other, own];
+        if (peak[low] - d < depth) root[low] = high;
+        own = high;
+      }
+      if (!own) { own = root.length; root.push(own); peak.push(d); }
+      label[i] = own;
+    }
+    for (const i of cells) if (find(label[i]) === 1) core[i] = 1;
+  }
   // RGBA 화소(미리 곱하지 않은 값)에서 (sx, sy)를 누른 영역. gap·expand는 화소 단위. core = 넓히기 전, region = 넓힌 뒤.
   function fillRegion(data, w, h, sx, sy, gap, expand) {
     const s = (sy * w + sx) * 4, sa = data[s + 3] / 255;
@@ -13615,7 +13766,9 @@
       barrier[i] = diff > FILL_TOLERANCE ? 1 : 0;
     }
     // 틈 막기로 누른 곳까지 막히면(틈보다 좁은 칸을 누름) 막지 않고 채운다
-    let core = gap >= 1 ? floodFrom(closeMask(barrier, w, h, gap), w, h, sx, sy) : null;
+    const closed = gap >= 1 ? closeMask(barrier, w, h, gap) : null;
+    let core = closed && floodFrom(closed, w, h, sx, sy);
+    if (core) reclaimCorners(core, barrier, closed, w, h, Math.max(1, gap / 4));
     core ||= floodFrom(barrier, w, h, sx, sy);
     if (!core) return null;
     if (!(expand > 0)) return { region: core, core, barrier };
@@ -13810,13 +13963,13 @@
       mine.className = toolLook.off || 'ToolButtonWrapper'; // 켬끔 모양은 syncGradientTool이 맞춤
       mine.dataset.evrTool = 'grad';
       mine.setAttribute('role', 'button');
-      mine.title = '확장: 누른 채 끌면 그 방향으로 그라데이션(Shift = 15° 단위) — 비트맵은 지금 레이어 전체, 벡터는 누른 도형(빈 곳은 칠하지 않음). 시작 색은 엔트리 채우기 색, 끝 색·종류·단계는 그라데이션 창';
+      mine.title = '확장: 누른 채 끌면 그 방향으로 그라데이션(Shift = 15° 단위) — 비트맵은 지금 레이어 전체, 벡터는 누른 도형(빈 곳은 칠하지 않음) 또는 도구를 누르기 전에 고른 도형 전체(창의 [여러 도형]). 시작 색은 엔트리 채우기 색, 끝 색·종류·단계는 그라데이션 창';
       const img = Object.assign(document.createElement('img'), { alt: '그라데이션', draggable: false });
       mine.append(img, document.createElement('br'), document.createTextNode('그라데이션'));
       mine.addEventListener('click', () => {
         const button = entryToolButtons().find(item => item.innerText.trim() === '채우기');
         if (!button) return;
-        if (!gradientFill.on) cancelGradientDrag();
+        if (!gradientFill.on) { cancelGradientDrag(); rememberGradientPicks(); }
         window.Entry?.playground?.painter?.entryPaint?.paper?.tools?.forEach(item => item.__evrClearHover?.()); // 엔트리 채우기 마우스 올림 미리 칠하기 지우기
         button.click(); // 엔트리 채우기 도구 고르기(엔트리 단추 누르기 — 아래 캡처에서 그라데이션을 끄므로 그 뒤에 켠다)
         gradientFill.on = true;
@@ -13967,6 +14120,10 @@
     const sync = () => syncGradientWindow(win);
     const kind = button('직선', () => { gradientFill.radial = !gradientFill.radial; sync(); },
       { class: 'evr-brush-toggle evr-grad-kind', title: '직선: 누른 곳에서 놓은 곳 방향으로 / 원형: 누른 곳이 가운데, 놓은 곳까지가 반지름' });
+    const many = button('도형 하나', () => { gradientFill.many = !gradientFill.many; sync(); },
+      { class: 'evr-brush-toggle evr-grad-many', title: '도형 하나: 누른 도형만 칠함 / 여러 도형: 선택 도구로 고른 도형 전체를 한 그라데이션으로 이어 칠함(고른 것이 없으면 누른 그룹 전체)' });
+    const note = document.createElement('span');
+    note.className = 'evr-grad-note';
     const endWrap = document.createElement('label');
     endWrap.className = 'evr-brush-level evr-grad-endwrap';
     endWrap.title = '끝 색(시작 색은 엔트리 채우기 색)';
@@ -13993,12 +14150,24 @@
     stepsValue.className = 'evr-grad-steps-value';
     stepsWrap.append(stepsText, steps, stepsValue);
     const row = (...children) => { const div = document.createElement('div'); div.className = 'evr-grad-win-row'; div.append(...children); return div; };
-    win.append(head, row(kind), row(endWrap, clear), row(stepsWrap));
+    win.append(head, row(kind, many), row(note), row(endWrap, clear), row(stepsWrap));
     return win;
   }
   function syncGradientWindow(win) {
     const kind = win.querySelector('.evr-grad-kind'), kindText = gradientFill.radial ? '원형' : '직선';
     if (kind.textContent !== kindText) kind.textContent = kindText;
+    // 비트맵은 늘 지금 레이어 전체라 고를 범위가 없다
+    const ep = window.Entry?.playground?.painter?.entryPaint, vector = ep?.mode === 'VECTOR';
+    const many = win.querySelector('.evr-grad-many'), manyText = gradientFill.many ? '여러 도형' : '도형 하나';
+    if (many.hidden === vector) many.hidden = !vector;
+    if (many.textContent !== manyText) many.textContent = manyText;
+    const note = win.querySelector('.evr-grad-note'), showNote = vector && gradientFill.many;
+    if (note.parentElement.hidden === showNote) note.parentElement.hidden = !showNote;
+    if (showNote) {
+      const count = gradientLeaves(paintLayer(ep)?.layer, gradientPicks(ep)).length;
+      const noteText = count ? `고른 도형 ${count}개에 이어 칠함` : '누른 그룹 전체에 이어 칠함';
+      if (note.textContent !== noteText) note.textContent = noteText;
+    }
     const clear = win.querySelector('.evr-grad-clear');
     if (clear.getAttribute('aria-pressed') !== String(gradientFill.endClear)) clear.setAttribute('aria-pressed', String(gradientFill.endClear));
     const end = win.querySelector('.evr-grad-end');
@@ -14017,10 +14186,51 @@
   // 투명하게 — 캔버스 그라데이션은 미리 곱하지 않은 색으로 섞여 흰 투명으로 가면 중간이 뿌옇게 됨). 색 계산은 표준 그대로: 벡터 = paper
   // 그라데이션(저장 SVG linear/radialGradient), 비트맵 = 캔버스 createLinearGradient/createRadialGradient. 단계(2~8, 픽셀 아트):
   // 같은 위치에 색 정지점을 두 개씩 둬 띠로 끊는다. 원형은 누른 곳이 가운데, 놓은 곳까지가 반지름.
-  const gradientFill = { on: false, radial: false, end: '#ffffff', endClear: false, steps: 1 };
+  // many: 벡터에서 고른 도형 전체에 이어 칠함. picks: 그때 고른 맨 위 항목들(rememberGradientPicks)
+  const gradientFill = { on: false, radial: false, end: '#ffffff', endClear: false, steps: 1, many: false, picks: null };
   const GRADIENT_STEPS_MAX = 8;
   const GRADIENT_DRAG_MIN = 4; // 화면 px — 이보다 덜 끌면 칠하지 않음
   let gradientDrag = null; // { tool, event(누른 곳), end }
+  // 엔트리는 선택 도구를 떠나는 순간 선택을 비우므로, 그라데이션 도구를 누를 때 고른 항목을 적어 둔다. 되돌리기는 그림 층을 통째로 새로 만들어
+  // 항목이 바뀌므로, 그림 층 안 차례(at)와 그때 층의 짜임(shape)도 같이 적어 짜임이 같을 때만 그 차례로 다시 찾는다. 짜임은 같고 차례만 바뀐
+  // 그림이면 그 자리 번호에 다른 도형이 있으므로, 고른 항목의 상자(boxes)까지 같을 때만 받는다. 같은 상자인 도형이 둘 이상이면 가릴 수 없어 받지 않는다.
+  const boxKey = item => { const b = item.bounds; return [b.x, b.y, b.width, b.height].map(v => Math.round(v * 100) / 100).join(); };
+  const layerShape = layer => layer.children.map(function walk(item) { return item.children ? `${item.className}(${item.children.map(walk).join()})` : item.className; }).join();
+  const gradientPictureId = () => window.Entry?.playground?.object?.selectedPicture?.id;
+  function noteGradientPicks(layer, items) {
+    gradientFill.picks = items.length ? { picture: gradientPictureId(), items, at: items.map(item => item.index), boxes: items.map(boxKey), shape: layerShape(layer) } : null;
+  }
+  function rememberGradientPicks() {
+    const ep = window.Entry?.playground?.painter?.entryPaint, layer = ep?.mode === 'VECTOR' && paintLayer(ep)?.layer;
+    noteGradientPicks(layer, layer ? selectedNow().filter(item => item.parent === layer) : []);
+  }
+  function gradientPicks(ep) {
+    const picks = gradientFill.picks, layer = ep?.mode === 'VECTOR' && paintLayer(ep)?.layer;
+    if (!picks || !layer || picks.picture !== gradientPictureId()) return [];
+    const alive = picks.items.filter(item => item.parent === layer && item.isInserted());
+    if (alive.length) {
+      if (alive.length < picks.items.length || picks.shape !== layerShape(layer) || alive.some((item, i) => item.index !== picks.at[i] || boxKey(item) !== picks.boxes[i])) noteGradientPicks(layer, alive);
+      return alive;
+    }
+    if (picks.shape !== layerShape(layer)) return [];
+    const found = picks.at.map(i => layer.children[i]), boxes = layer.children.map(boxKey);
+    if (found.some((item, i) => !item || boxKey(item) !== picks.boxes[i] || boxes.indexOf(picks.boxes[i]) !== boxes.lastIndexOf(picks.boxes[i]))) return [];
+    picks.items = found;
+    return picks.items;
+  }
+  // 여러 항목을 이어 칠할 때 칠하는 도형들: 보이는 것 중 칠이 있는 것만. 선만 있는 닫힌 도형까지 칠하면 그 아래 그림을 덮으므로, 칠 있는 것이 하나도
+  // 없을 때만 칠한다.
+  function gradientLeaves(layer, units) {
+    if (!layer || !units.length) return [];
+    const leaves = [], walk = item => {
+      if (!item.visible || item.opacity === 0 || item.locked || item.clipMask || isLayerHelper(item)) return;
+      if (item.children && item.className !== 'CompoundPath') { item.children.forEach(walk); return; }
+      if (['Path', 'CompoundPath', 'Shape', 'PointText'].includes(item.className)) leaves.push(item);
+    };
+    units.forEach(walk);
+    const filled = leaves.filter(item => item.hasFill());
+    return filled.length ? filled : leaves.filter(item => item.className === 'Shape' || item.closed || item.className === 'CompoundPath' && item.children.every(path => path.closed));
+  }
   function gradientStops(paper, startValue) {
     const a = new paper.Color(startValue || '#000000');
     const b = gradientFill.endClear ? a.clone() : new paper.Color(gradientFill.end);
@@ -14078,10 +14288,12 @@
   function wholeShapeAt(ep, layer, stage, point, found) {
     const { w, h, s, box } = found;
     const target = gradientTargetAt(ep, layer, stage, point);
-    if (!target || target.parent !== layer || !['Path', 'CompoundPath', 'Shape'].includes(target.className)) return null;
+    if (!target || !['Path', 'CompoundPath', 'Shape'].includes(target.className)) return null;
     if (target.className === 'Path' && !target.closed) return null;
-    if (!target.contains(point) || target.hitTest(point, { stroke: true, fill: false, segments: false, tolerance: 0 })) return null;
+    const inside = target.parent.globalToLocal(point);
+    if (!target.contains(inside) || target.hitTest(inside, { stroke: true, fill: false, segments: false, tolerance: 0 })) return null;
     const probe = target.clone({ insert: false });
+    if (target.parent !== layer) probe.transform(target.parent.globalMatrix);
     probe.fillColor = '#000000'; probe.strokeColor = null; probe.opacity = 1;
     const raster = ownRasterize(probe, { resolution: 72 * s, insert: false });
     if (!raster?.canvas || !raster.bounds.width || !raster.bounds.height) return null;
@@ -14151,6 +14363,36 @@
     for (let y = 0, i = 0; y < next.h; y++) for (let x = 0; x < next.w; x++, i++) if (cut(i, x, y)) return first;
     return next;
   }
+  // 새 칠은 누른 도형 위에 놓이므로, 선 밑으로 넓힌 띠가 그 도형 자신의 테두리를 덮어 얇아지지 않게 테두리는 안쪽 0.5까지만 덮는다(0이면 경계에 옛 색이 실처럼 비침)
+  function keepOwnStroke(under, { region, core, box, s, w, h }) {
+    if (!under?.hasStroke?.() || !['Path', 'CompoundPath', 'Shape'].includes(under.className)) return;
+    const line = under.clone({ insert: false });
+    line.transform(under.parent.globalMatrix);
+    line.fillColor = null; line.strokeColor = '#000000'; line.opacity = 1;
+    const raster = ownRasterize(line, { resolution: 72 * s, insert: false });
+    if (!raster?.canvas || !raster.bounds.width || !raster.bounds.height) return;
+    const ctx = canvasOfSize(w, h).getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(raster.canvas, (raster.bounds.left - box.left) * s, (raster.bounds.top - box.top) * s, raster.bounds.width * s, raster.bounds.height * s);
+    const pixels = ctx.getImageData(0, 0, w, h).data;
+    const outside = new Uint8Array(w * h);
+    for (let i = 0; i < outside.length; i++) outside[i] = pixels[i * 4 + 3] > 127 ? 0 : 1;
+    const edge = withinSq(distanceSq(outside, w, h), .5 * s);
+    for (let i = 0; i < region.length; i++) if (region[i] && !core[i] && !edge[i]) region[i] = 0;
+  }
+  // 칠을 도형 바로 위에 넣되 클리핑 짝을 지킨다: 클리핑 기준 바로 위에 보통 항목이 끼면 그 위 클리핑 레이어들의 기준이 그 칠로 바뀐다. 그래서
+  // 칠도 같은 기준의 클리핑 레이어로 넣고, 칠이 기준 밖으로 나가면 잘리는 몫은 기준 바로 아래에 한 벌 더 둔다.
+  function insertFill(item, under) {
+    const next = under.parent.children.slice(under.index + 1).find(child => !isLayerHelper(child));
+    const base = under.data?.evrClip ? clipBaseOf(under) : next?.data?.evrClip && clipBaseOf(next) === under ? under : null;
+    item.insertAbove(under);
+    if (!base && !under.data?.evrClip) return;
+    item.data.evrClip = true;
+    if (base && !base.strokeBounds.expand(1).contains(item.bounds)) {
+      const rest = item.clone({ insert: false });
+      delete rest.data.evrClip;
+      rest.insertBelow(base);
+    }
+  }
   // 벡터: 그림 레이어 전체를 그림으로 그려 영역을 찾고, 도형 하나의 안쪽 전체면 그 도형에 칠한다. 아니면 윤곽을 경로로 만들어 누른 곳의 도형 바로 위(그 위 선들 아래)에 넣는다.
   function vectorRegionFill(ep, tool, event) {
     const parts = paintLayer(ep);
@@ -14160,7 +14402,12 @@
     if (!first) return false;
     const whole = wholeShapeAt(ep, layer, stage, event.point, first);
     if (whole) { whole.fillColor = new paper.Color(tool.fillColor || '#000000'); return true; }
-    const { region, box, s, w, h } = refinedRegion(layer, stage, event.point, first);
+    // 누른 곳에 칠해져 있던 가장 위 도형 바로 위에 둔다(그보다 위의 선은 그대로 위에). 빈 곳이면 맨 아래.
+    const under = layer.hitTest(event.point, { fill: true, stroke: true, segments: false, tolerance: 0,
+      match: result => !result.item.data?.guideItem })?.item;
+    const found = refinedRegion(layer, stage, event.point, first);
+    keepOwnStroke(under, found);
+    const { region, box, s, w, h } = found;
     const shape = window.__evrD3Contour.contours().size([w, h]).thresholds([.5])(softRegion(region, w, h))[0];
     const rings = (shape?.coordinates || []).flat().filter(ring => ring.length >= 4);
     if (!rings.length) return false;
@@ -14174,13 +14421,9 @@
     const item = paths.length === 1 ? paths[0] : new paper.CompoundPath({ children: paths, insert: false });
     item.fillColor = new paper.Color(tool.fillColor || '#000000');
     item.strokeColor = null;
-    // 누른 곳에 칠해져 있던 가장 위 도형 바로 위에 둔다(그보다 위의 선은 그대로 위에). 빈 곳이면 맨 아래.
-    const hit = layer.hitTest(event.point, { fill: true, stroke: true, segments: false, tolerance: 0,
-      match: result => !result.item.data?.guideItem });
-    const under = hit?.item;
     if (under && under.parent) {
       if (under.parent !== layer) item.transform(under.parent.globalMatrix.inverted());
-      item.insertAbove(under);
+      insertFill(item, under);
     } else layer.insertChild(0, item);
     return true;
   }
@@ -14286,10 +14529,24 @@
   function vectorGradientFill(ep, tool, point, grad) {
     const parts = paintLayer(ep), P = ep.paper;
     if (!parts) return false;
+    // 여러 도형: 고른 도형이 있으면 어디서 끌어도(그림 밖 끝에서 끝까지) 그 도형 전체
+    const picked = gradientFill.many ? gradientLeaves(parts.layer, gradientPicks(ep)) : [];
+    if (picked.length) { picked.forEach(item => paintGradient(P, item, tool, grad)); return true; }
     const target = gradientTargetAt(ep, parts.layer, parts.stage, point);
+    if (target && gradientFill.many) {
+      let unit = target;
+      while (unit.parent !== parts.layer) unit = unit.parent;
+      const leaves = gradientLeaves(parts.layer, [unit]);
+      if (leaves.length) { leaves.forEach(item => paintGradient(P, item, tool, grad)); return true; }
+    }
     // 빈 곳은 칠하지 않는다(예전엔 작업 영역 크기 배경 사각형을 깔아 저장 모양이 무대만 해졌음: 캐릭터 크기·충돌이 바뀜)
     if (!target) { toast('도형 위에서 끄세요 — 빈 곳에서는 칠하지 않습니다.', 2500); return false; }
     if (target.className === 'Raster') { toast('그림(이미지)에는 그라데이션을 칠할 수 없습니다 — 도형 위에서 끄세요.', 3000); return false; }
+    paintGradient(P, target, tool, grad);
+    return true;
+  }
+  // 도형 하나의 칠을 그림 좌표 grad.start → grad.end 그라데이션으로. 같은 grad로 여러 도형을 칠하면 색이 도형 사이에서 이어진다
+  function paintGradient(P, target, tool, grad) {
     // paper는 그라데이션 점을 그 항목의 부모 좌표로 읽는다(Color#toCanvasStyle이 항목 행렬을 거꾸로 건다 — 엔트리 번들 paper 확인).
     // 자기 변환을 가진 경로(엔트리 선 도구로 닫은 경로 = applyMatrix false, 옮기면 행렬에 남음)는 저장 SVG가 그 변환을 따로 적어 다시 열면 점이
     // 어긋나므로 먼저 변환을 점에 반영한다(다시 연 뒤와 같은 상태).
@@ -14298,7 +14555,6 @@
     if ((target.className === 'Path' || target.className === 'CompoundPath') && !target.applyMatrix && !target.matrix.isIdentity()) target.applyMatrix = true;
     const into = at => target.parent ? target.parent.globalToLocal(at) : at;
     target.fillColor = gradientPaperColor(P, tool.fillColor, into(grad.start), into(grad.end));
-    return true;
   }
   function bitmapGradientFill(ep, tool, grad) {
     const parts = paintLayer(ep), P = ep.paper;
@@ -14898,13 +15154,12 @@
     });
     step('중심 맞추기', () => {
       let normalized = false;
+      ensureRunPivotHook();
+      settleStaleCenters();
       for (const object of window.Entry?.container?.getAllObjects?.() || []) {
-        const sprite = object.entity;
-        if (!sprite || !hasNativeCanvas(object) ||
-            (Math.abs(sprite.getRegX() - sprite.getWidth() / 2) <= .001 &&
-             Math.abs(sprite.getRegY() - sprite.getHeight() / 2) <= .001)) continue;
-        sprite.setRegX(sprite.getWidth() / 2);
-        sprite.setRegY(sprite.getHeight() / 2);
+        adoptMovedPivot(object.entity);
+        if (!hasNativeCanvas(object) || !hasLegacyOffset(object)) continue;
+        centerEntity(object.entity);
         normalized = true;
       }
       if (normalized) window.Entry.stage.updateObject();
@@ -15071,8 +15326,8 @@
         drawPivotUI();
       }, { class: 'evr-tool evr-pin', 'aria-pressed': 'false',
         title: '지금 모양을 기준으로 고정해 다른 모양에서도 겹쳐 보기(그 모양에서 다시 누르면 해제)' });
-      // 화면이 좁아 "비트맵 | 벡터" 옆 뼈대 버튼이 엔트리 오른쪽 버튼에 가려질 때(폭 약 1260px 미만) 이 목록에서도
-      // 뼈대 모드를 켜고 끌 수 있게 한다. 위쪽 버튼은 그대로 둔다(자리를 옮겼다 되돌리며 깜빡이지 않게).
+      // "비트맵 | 벡터" 옆 뼈대 버튼은 화면이 좁으면(폭 약 1260px 미만) 엔트리 오른쪽 버튼에 가려지고, 넓어도 다른 확장 도구와 떨어져 있어
+      // 찾기 어렵다 — 이 목록에도 늘 둔다. 위쪽 버튼은 그대로 둔다(자리를 옮겼다 되돌리며 깜빡이지 않게).
       const bone = button('뼈대', () => {
         const header = document.querySelector('.evr-mode-wrap[data-evr-mode="bone"] .evr-bone-mode');
         if (session) close();
@@ -15106,6 +15361,8 @@
     if (boneMenu) {
       const disabled = boneHeader ? boneHeader.disabled : true;
       if (boneMenu.disabled !== disabled) boneMenu.disabled = disabled;
+      const boneTitle = boneHeader?.title || '뼈대 모드';
+      if (boneMenu.title !== boneTitle) boneMenu.title = boneTitle;
       if (boneMenu.getAttribute('aria-pressed') !== String(!!session)) boneMenu.setAttribute('aria-pressed', String(!!session));
     }
     const pin = tools.querySelector('.evr-pin'), pinnedId = pinnedPictures.get(c.object.id);
@@ -15146,8 +15403,6 @@
       tools.dataset.open = 'false';
     }
     if (wrap && wrap.dataset.narrow !== String(narrow)) wrap.dataset.narrow = String(narrow);
-    // 글자를 숨겨야 할 만큼 좁으면 위쪽 뼈대 버튼이 엔트리 버튼에 가려질 수 있어 도구 목록에도 뼈대를 둔다
-    if (tools.dataset.boneInMenu !== String(narrow)) tools.dataset.boneInMenu = String(narrow);
   }
   setInterval(refresh, 500);
   // 엔트리의 "비트맵 | 벡터" 버튼을 누르면 뼈대 모드에서 나온다(묶음 안의 버튼이면 무엇이든). 잡기 단계에서 닫아 엔트리가 그 누르기를

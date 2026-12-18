@@ -55,8 +55,6 @@
 /* 위 막대 자리가 모자라면(rig.js fitTools) 글자를 숨기고 아이콘만 둔다. */
 #entryPainter .evr-mode-wrap[data-narrow="true"] .evr-bone-mode span { display: none; }
 /* 좁은 화면: 도구 목록 안의 뼈대(위쪽 뼈대 버튼이 엔트리 버튼에 가려질 때 쓰는 길) */
-#entryPainter .evr-tools .evr-bone-menu { display: none; }
-#entryPainter .evr-tools[data-bone-in-menu="true"] .evr-bone-menu { display: inline-flex; }
 #entryPainter .evr-bone-menu:disabled { opacity: .45; cursor: default; }
 #entryPainter .evr-bone-mode[aria-pressed="true"] { background: #4f80ff; color: #fff; }
 #entryPainter .evr-bone-mode:disabled { opacity: .45; cursor: default; }
@@ -340,9 +338,14 @@
 .evr-feature.evr-grid-size { align-items: center; justify-content: space-between; cursor: default; }
 .evr-feature.evr-grid-size input { width: 64px; margin: 0; }
 /* 격자: 간격은 스크립트가 배율에 맞춰 정한다. 그림 입력을 막지 않는다 */
-.evr-grid {
+.evr-grid, .evr-pixgrid {
   position: absolute; z-index: 5; pointer-events: none;
   background-image: linear-gradient(to right, rgba(79, 128, 255, .35) 1px, transparent 1px), linear-gradient(to bottom, rgba(79, 128, 255, .35) 1px, transparent 1px);
+}
+/* 화소 칸 선: 밝은 그림·어두운 그림 위에서 모두 보이는 회색 */
+.evr-pixgrid {
+  z-index: 4;
+  background-image: linear-gradient(to right, rgba(128, 128, 128, .45) 1px, transparent 1px), linear-gradient(to bottom, rgba(128, 128, 128, .45) 1px, transparent 1px);
 }
 .evr-rename-list {
   flex: 1; min-height: 0; overflow-y: auto; padding: 6px; user-select: none;
@@ -425,6 +428,8 @@
 }
 #entryPainter .evr-grad-win-close:hover { background: #f2f4f8; color: #2c313d; }
 #entryPainter .evr-grad-win-row { display: flex; align-items: center; gap: 6px; }
+#entryPainter .evr-grad-win [hidden] { display: none; }
+#entryPainter .evr-grad-note { color: #4f80ff; font-size: 11px; }
 #entryPainter .evr-grad-win .evr-brush-level input[type="range"] { width: 90px; }
 /* 그라데이션을 끄는 동안 화면 위 방향선(그림 칸 위에 겹쳐 그림, 누르기는 통과) */
 .evr-grad-guide { position: fixed; z-index: 2147483000; pointer-events: none; overflow: visible; }
